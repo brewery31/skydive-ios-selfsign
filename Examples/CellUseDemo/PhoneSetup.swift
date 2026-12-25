@@ -2,7 +2,6 @@ import DeviceHubMedia
 import SwiftUI
 import DeviceHubClient
 import DeviceHubCore
-import NetworkExtension
 import UIKit
 
 struct PhoneSetup: View {
@@ -11,6 +10,7 @@ struct PhoneSetup: View {
     @AppStorage("glide.connectedOnce") private var returning = false
     @State private var stage: Stage = .welcome
     @State private var work: Task<Void,Never>?
+    @State private var checkingSeconds = 0
     @State private var issue = ""
     @State private var openSettings = false
     @State private var retryPair = false
@@ -48,7 +48,7 @@ struct PhoneSetup: View {
         case .pairing:
             return model.pairingCode == nil ? "Stay here until your six-digit code appears." : "Remember these digits before you switch to Settings. Only enter them on this iPhone."
         case .choose: return "Choose only the iPhone you’re holding."
-        case .finding: return "Keep Wi-Fi on and hold your phone upright. Skydive is checking the screen and touch controls."
+        case .finding: return "Keep Skydive open and your iPhone upright with Wi-Fi on. Preparing developer services can take a minute."
         case .ready: return "Your iPhone is connected. Screen sharing with OpenAI starts only when you start a live session."
         case .failed: return issue
         }
@@ -82,6 +82,17 @@ struct PhoneSetup: View {
                     Text(detail).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }.multilineTextAlignment(.center)
                 if busy && !(stage == .pairing && model.pairingCode != nil) { ProgressView().accessibilityLabel(title) }
+                if stage == .finding {
+                    Text(model.checkSummary + " · \(checkingSeconds)s").monospacedDigit().font(.footnote).multilineTextAlignment(.center)
+                        .task {
+                            let start = ContinuousClock.now
+                            while !Task.isCancelled {
+                                checkingSeconds = Int(start.duration(to:.now).components.seconds)
+                                await model.refreshRouteDiagnostics()
+                                try? await Task.sleep(for:.seconds(1))
+                            }
+                        }
+                }
                 instructions
             }.padding(.horizontal,24).padding(.vertical,20).frame(maxWidth:.infinity)
         }
@@ -100,13 +111,13 @@ struct PhoneSetup: View {
                     dismiss()
                 }
             }
-            if !busy && (model.hasSession || !model.devices.isEmpty || model.localConnection.status == .connected) {
+            if !busy && (model.hasSession || !model.devices.isEmpty) {
                 ToolbarItem(placement:.primaryAction) {
                     Menu {
                         if model.hasSession || model.agentRun != nil {
                             Button("Other controls",systemImage:"slider.horizontal.3") { tools = true }
                         }
-                        if model.hasSession || model.localConnection.status == .connected {
+                        if model.hasSession {
                             Button("Disconnect",systemImage:"power",role:.destructive) { disconnect() }
                         }
                         if !model.devices.isEmpty {
@@ -119,7 +130,7 @@ struct PhoneSetup: View {
         .interactiveDismissDisabled(busy)
         .onAppear {
             if model.phoneReady { stage = .ready }
-            else if model.localConnection.status == .connected && model.initialized && !model.hasSession {
+            else if model.hasExternalRoute && model.initialized && !model.hasSession {
                 if model.devices.isEmpty { stage = .pair }
                 else if model.devices.count > 1 || (UserDefaults.standard.string(forKey:"glide.lastPhone").map { saved in
                     !model.devices.contains { $0.id.rawValue == saved }
@@ -144,7 +155,7 @@ struct PhoneSetup: View {
         case .welcome, .starting:
             VStack(spacing:18) {
                 item("network","Local network","Tap Allow so Skydive can find this iPhone.")
-                item("shield","VPN configuration","Tap Allow to connect Skydive to this phone. This can replace another active VPN. Your regular internet traffic stays outside Skydive.")
+                item("shield","Clash Mi","Enable the 10.7.0.1 loopback override in Clash Mi and reconnect it. Skydive leaves your VPN running.")
             }.card()
         case .pair, .pairing:
             if let code = model.pairingCode, stage == .pairing {
@@ -212,7 +223,6 @@ struct PhoneSetup: View {
 
     private func disconnect() {
         work?.cancel()
-        model.localConnection.disconnect()
         stage = .welcome
         work = Task { await model.stop() }
     }
@@ -224,9 +234,8 @@ struct PhoneSetup: View {
         work = Task {
             if model.hasSession || model.agentRun != nil || model.initialized { await model.stop() }
             guard !Task.isCancelled else { return }
-            do { try await model.localConnection.connect(displayName:"Skydive") }
-            catch {
-                if !Task.isCancelled { fail("Allow Skydive to add a VPN configuration. If another VPN is active, pause it first.") }
+            guard model.hasExternalRoute else {
+                fail("Connect Clash Mi with tun.loopback-address set to 10.7.0.1. Check that the address goes through the VPN.")
                 return
             }
             guard !Task.isCancelled else { return }
@@ -266,8 +275,17 @@ struct PhoneSetup: View {
     }
 
     private func find(_ selected: DeviceSummary) async {
+        checkingSeconds = 0
         stage = .finding
+        let previousIdleSetting = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = previousIdleSetting }
+        let foregroundLimit = ContinuousClock.now.advanced(by:.seconds(30))
         while model.backgrounded {
+            if ContinuousClock.now >= foregroundLimit {
+                fail("Return to Skydive with your iPhone unlocked, then try again.")
+                return
+            }
             do { try await Task.sleep(for:.milliseconds(200)) } catch { return }
         }
         do {
@@ -278,9 +296,12 @@ struct PhoneSetup: View {
         } catch {
             guard !Task.isCancelled else { return }
         }
-        if model.hasSession || model.connecting { await model.stop() }
+        await model.refreshDiagnostics()
         guard !Task.isCancelled else { return }
-        explain("Skydive couldn’t reach this iPhone. Keep Wi-Fi on, unlock your phone and check Local Network in Skydive’s settings.",settings:true)
+        let summary = model.checkSummary
+        let needsSettings = !model.hasExternalRoute || model.lastFailure == .localNetworkDenied
+        explain("Couldn’t finish setup.\n" + summary,settings:needsSettings)
+        if model.hasSession || model.connecting { await model.stop() }
     }
 
     private func fail(_ text:String,settings:Bool = false,pair:Bool = false) {
@@ -293,7 +314,9 @@ struct PhoneSetup: View {
         case .developerModeDisabled: fail("Open Settings → Privacy & Security → Developer Mode. Turn it on and follow the restart instructions.")
         case .deviceLocked: fail("Unlock this iPhone and try again.")
         case .deviceBusy: fail("End any other phone control session, then try again.")
-        case .developerImageUnavailable,.developerImageIncompatible:
+        case .developerImageIncompatible:
+            fail(model.missingServices + ". Prepare this iPhone with Xcode 27. Keep your saved pairing.")
+        case .developerImageUnavailable:
             fail("Reconnect your iPhone to Xcode on your Mac once to prepare it for control, then try again.")
         case .needsPairing,.pairingTimedOut,.pairingRejected,.incorrectPairingCode,.corruptPairingRecord,.peerAuthenticationFailed:
             fail("Start pairing again. Select Skydive in Developer Mode and enter the latest code.",pair:true)

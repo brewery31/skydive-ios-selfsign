@@ -24,3 +24,17 @@ xcuserdata/
 *.key
 *.pfx
 last-run.json
+*.app/
+*.dSYM/
+*.cer
+*.der
+*.crt
+*.provisionprofile
+*.xcresult/
+*.xcuserdatad/
+*.pairingrecord
+session-*.json
+mi-capture.json
+mi-stages.txt
+mi-route.txt
+.pymobiledevice3/

@@ -72,6 +72,13 @@ struct GlideReport: Codable, Sendable {
     struct Performance: Codable {
         var rendered = 0, skipped = 0, renderMs = 0
         var batches = 0, frameWaitMs = 0, commandMs = 0, sleepMs = 0
+        var captures: Int?
+        var captureBytes: Int?
+        var captureUS: Int?
+        var firstChunkUS: Int?
+        var validationUS: Int?
+        var captureRetries: Int?
+        var submissionUS: Int?
         var inputFrames: Int?
         var deliveredFrames: Int?
         var microphoneSignal: Bool?
@@ -306,6 +313,20 @@ struct GlideReport: Codable, Sendable {
         markScreen()
         let count = report.performance?.navigationTimeouts ?? 0
         report.performance?.navigationTimeouts = count+1
+    }
+    func capture(count:Int, bytes:Int, totalUS:Int, firstUS:Int, validationUS:Int, retries:Int) {
+        guard var perf = report.performance, count > 0 else { return }
+        perf.captures = count
+        perf.captureBytes = bytes
+        perf.captureUS = totalUS
+        perf.firstChunkUS = min(totalUS, firstUS)
+        perf.validationUS = validationUS
+        perf.captureRetries = retries
+        report.performance = perf
+    }
+    func submitted(since start:Double) {
+        let previous = report.performance?.submissionUS ?? 0
+        report.performance?.submissionUS = previous + max(0, Int((ProcessInfo.processInfo.systemUptime-start)*1e6))
     }
     func batch() { report.performance?.batches += 1 }
     func frameWait(since start: Double) {

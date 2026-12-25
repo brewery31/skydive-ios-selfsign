@@ -16,8 +16,11 @@ import Vision
 
 @MainActor @Observable
 final class ProbeModel {
-    @ObservationIgnored let localConnection = CellUseTunnelController(
-        providerBundleIdentifier: (Bundle.main.bundleIdentifier ?? "com.example.skydive") + ".tunnel")
+    // A utun route is necessary, but only DeviceHub pairing verifies the peer.
+    var hasExternalRoute: Bool {
+        guard let route = try? ConnectionRoute(mode: .localVPN, peer: TunnelConfiguration.standard.deviceAddress) else { return false }
+        return VPNRouteCheck.status(for: route) == .tunnel
+    }
     private(set) var advertising = false
     private(set) var pairedNow = false
     private(set) var justPairedDevice: DeviceSummary?
@@ -232,7 +235,7 @@ final class ProbeModel {
     var routeMode: ConnectionRoute.Mode = .localVPN
     var vpnPeer = "10.7.0.1"
     private(set) var routeSnapshot = RouteDiagnostics.Snapshot(mode: .localVPN)
-    private(set) var routeMessage = "Enable LocalDevVPN, then keep Wi-Fi on for discovery."
+    private(set) var routeMessage = "Enable Clash Mi, then keep Wi-Fi on for discovery."
     private(set) var applyingRoute = false
 
     struct TransportEvent: Encodable {
@@ -310,9 +313,92 @@ final class ProbeModel {
         })
     }
 
+    private(set) var setupPhase = "Starting"
+    private func recordSetup(_ phase: String) {
+        guard setupPhase != phase else { return }
+        setupPhase = phase
+        #if DEBUG
+        // Only fixed stage labels and readiness flags, limited to the current attempt.
+        let url = URL.cachesDirectory.appendingPathComponent("mi-stages.txt")
+        let previous = phase == "Opening" ? "" : ((try? String(contentsOf:url, encoding:.utf8)) ?? "")
+        let line = "\(Int(Date().timeIntervalSince1970)) \(phase) touch=\(inputReady) screen=\(latestFrame != nil)\n"
+        try? (String(previous.suffix(1500)) + line).write(to:url,atomically:true,encoding:.utf8)
+        #endif
+    }
+    var missingServices: String {
+        let flags = skydive_service_flags()
+        guard flags & 256 != 0 else { return "Service list unavailable" }
+        let labels = ["keyboard", "touch", "orientation", "screenshot"]
+        let missing = labels.indices.filter { flags & (1 << $0) == 0 }.map { labels[$0] }
+        return missing.isEmpty ? "All required services listed" : "Missing services: " + missing.joined(separator:", ")
+    }
+    var developerStep: String {
+        switch skydive_readiness_step() {
+        case 1: "Connecting to image service"
+        case 2: "Checking Developer Mode"
+        case 3: "Checking personalized image"
+        case 4: "Developer services ready"
+        case 5: missingServices
+        default: "Preparing developer services"
+        }
+    }
+    var checkSummary: String {
+        let route = routeSnapshot
+        let progress: String
+        if !hasExternalRoute { progress = "No VPN route to 10.7.0.1" }
+        else if hasSession {
+            if readyToStream { progress = "Screen and touch ready" }
+            else if !inputReady {
+                switch setupPhase {
+                case "verifyingPairing": progress = "Verifying the control session"
+                case "openingTunnel": progress = "Opening secure connection"
+                case "discoveringServices": progress = "Discovering device services"
+                case "preparingDeveloperServices": progress = (skydive_readiness_retry() ? "Retry 1/1 · " : "") + developerStep
+                case "startingDisplay": progress = "Opening input and orientation services"
+                default: progress = "Waiting for input · " + setupPhase
+                }
+            } else if latestFrame == nil { progress = "Touch ready · Waiting for first screen" }
+            else if latestFrame?.metadata.orientation != .portrait { progress = "Hold iPhone upright" }
+            else { progress = "Waiting for a fresh screen" }
+
+        } else if connecting { progress = "Opening device session" }
+        else if lastFailure != nil { progress = setupPhase }
+        else if route.events.last?.outcome == "succeeded" { progress = "Pair verified" }
+        else if route.verificationAttempts > 0 { progress = "Verifying saved pairing" }
+        else { progress = "Looking for paired iPhone on Wi-Fi" }
+        let event = route.events.last
+        if event?.outcome == "created" { return progress }
+        let result = [event?.operation,event?.outcome,event?.stage,event?.code].compactMap { $0 }.joined(separator:" · ")
+        return result.isEmpty ? progress : progress + "\n" + result
+    }
+
+    #if DEBUG
+    func diagnoseMi() async {
+        guard ProcessInfo.processInfo.arguments.contains("--mi-check") else { return }
+        await prepare()
+        let path = URL.cachesDirectory.appendingPathComponent("mi-route.txt")
+        let checkDDI = skydive_readiness_only()
+        var attempted = false
+        for _ in 0..<(checkDDI ? 140 : 32) {
+            guard !Task.isCancelled else { return }
+            await refreshDiagnostics()
+            if checkDDI && !attempted && !backgrounded && canStart && devices.count == 1,
+               let device = devices.first, device.reachability == .reachable {
+                attempted = true
+                connect(to:device)
+            }
+            let summary = "serviceFlags=\(skydive_service_flags()) retry=\(skydive_readiness_retry()) step=\(developerStep) phase=\(setupPhase) mode=\(routeMode.rawValue) paired=\(devices.count) active=\(discoveryActive) snapshots=\(discoverySnapshots) checks=\(routeSnapshot.verificationAttempts) ok=\(routeSnapshot.verificationSuccesses) reachable=\(devices.filter { $0.reachability == .reachable }.count)\n" + checkSummary + "\n" + transportEvents.suffix(4).map { "\($0.stage) \($0.kind) \(String(describing:$0.failureCode))" }.joined(separator:"\n")
+            try? summary.write(to:path, atomically:true, encoding:.utf8)
+            if !checkDDI && routeSnapshot.verificationSuccesses > 0 { break }
+            if checkDDI && (skydive_readiness_step() == 4 || (attempted && !connecting && !hasSession) || backgrounded) { break }
+            try? await Task.sleep(for:.milliseconds(750))
+        }
+    }
+    #endif
+
     func prepare() async {
         guard !initialized else { return }
-        routeMode = .localVPN
+        routeMode = ProcessInfo.processInfo.arguments.contains("--mi-advertised") ? .vpnAdvertisedPort : .localVPN
         vpnPeer = TunnelConfiguration.standard.deviceAddress
         await configureClient()
     }
@@ -339,7 +425,7 @@ final class ProbeModel {
                 diagnostics: diagnostics.recorder, pairingPersistence: persistence)
             devices = try await client!.pairedDevices()
             initialized = true
-            message = "Keep LocalDevVPN enabled. Your saved pairing will be verified through the selected route."
+            message = "Keep Clash Mi enabled. Your saved pairing will be verified through the selected route."
             await refreshRouteDiagnostics()
             startDiscovery()
         } catch {
@@ -350,7 +436,7 @@ final class ProbeModel {
     func applyRoute() async {
         guard !pairing, !connecting, !closing, !hasSession, !applyingRoute else { return }
         guard (try? ConnectionRoute(mode: routeMode, peer: vpnPeer)) != nil else {
-            routeMessage = "Enter the private IPv4 Device IP from LocalDevVPN, optionally ending in /32."
+            routeMessage = "Enter the private IPv4 loopback address from Clash Mi, optionally ending in /32."
             return
         }
         applyingRoute = true
@@ -381,9 +467,9 @@ final class ProbeModel {
             switch snapshot.path {
             case .direct: routeMessage = "Direct Wi-Fi route selected for comparison."
             case .tunnel: routeMessage = "VPN route detected. Waiting for pair verification…"
-            case .localAddress: routeMessage = "That is an interface address. Use LocalDevVPN’s Device IP, not Tunnel IP."
-            case .otherInterface: routeMessage = "Traffic is not using the VPN. Enable LocalDevVPN and check Device IP."
-            case .unavailable: routeMessage = "Waiting for discovery. Keep Wi-Fi and LocalDevVPN enabled."
+            case .localAddress: routeMessage = "That is an interface address. Use Clash Mi’s Device IP, not Tunnel IP."
+            case .otherInterface: routeMessage = "Traffic is not using the VPN. Enable Clash Mi and check Device IP."
+            case .unavailable: routeMessage = "Waiting for discovery. Keep Wi-Fi and Clash Mi enabled."
             }
         }
     }
@@ -504,6 +590,7 @@ final class ProbeModel {
         calculator.status = "manualSelectionMode"
         calculatorArmed = false
         connecting = true
+        recordSetup("Opening")
         let generation = evidence.generation
         evidence.stage(.locating, generation: generation)
         message = "Connecting to the selected paired device…"
@@ -546,6 +633,7 @@ final class ProbeModel {
                         self.latestFrame = frame
                         self.liveFrameSignal?.yield(())
                         self.receivedFrameCount += 1
+                        if self.receivedFrameCount == 1 { self.recordSetup("First frame") }
                         // Voice sessions consume the latest image directly. Skip
                         // development-only sample collection and target probes.
                         if self.liveFrameSignal != nil { continue }
@@ -863,8 +951,10 @@ final class ProbeModel {
         case .phaseChanged(let phase):
             evidence.stage(ProbeEvidence.Stage(rawValue: phase.rawValue) ?? .locating, generation: generation)
             message = phase.title
+            if !phoneReady { recordSetup(phase.rawValue) }
         case .hidReadinessChanged(let readiness):
             inputReady = readiness == .ready
+            if inputReady && latestFrame == nil { recordSetup("Input ready") }
             agentRun?.updateInputReadiness(inputReady)
         case .ended(let error):
             agentRun?.cancel("sessionEnded", notify: false)
@@ -884,6 +974,9 @@ final class ProbeModel {
     private func fail(_ error: Error) {
         recordLifecycle(.sessionFailed)
         lastFailure = error as? DeviceHubError
+        if !setupPhase.hasPrefix("Failed at ") {
+            recordSetup("Failed at " + (setupPhase == "preparingDeveloperServices" ? developerStep : setupPhase))
+        }
         evidence.stage(.failed, generation: evidence.generation)
         if let error = lastFailure {
             if case .decoderFailed = error {

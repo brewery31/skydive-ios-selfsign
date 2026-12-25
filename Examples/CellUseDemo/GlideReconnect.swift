@@ -1,7 +1,6 @@
 import Foundation
 import DeviceHubCore
 import DeviceHubMedia
-import NetworkExtension
 
 enum GlideReconnectError: Error {
     case tunnel, unavailable, choose, pairing, network, portrait, busy
@@ -27,8 +26,7 @@ enum GlideReconnectError: Error {
         // Stop already closed the transport. Keep the idle paired client.
         if hasSession || connecting || discoveryActive { await stop() }
         try Task.checkCancellation()
-        do { try await localConnection.connect(displayName:"Skydive") }
-        catch { try Task.checkCancellation(); throw GlideReconnectError.tunnel }
+        guard hasExternalRoute else { throw GlideReconnectError.tunnel }
         try Task.checkCancellation()
         await prepare()
         try Task.checkCancellation()
@@ -58,7 +56,7 @@ enum GlideReconnectError: Error {
     }
 
     func waitForPhone(_ selected: DeviceSummary) async throws {
-        let deadline = ContinuousClock.now.advanced(by:.seconds(25))
+        var deadline = ContinuousClock.now.advanced(by:.seconds(25))
         var requested = false
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
@@ -69,6 +67,9 @@ enum GlideReconnectError: Error {
             }
             if !requested, !backgrounded, canStart, discoveryActive,
                let target = devices.first(where:{ $0.id == selected.id && $0.reachability == .reachable }) {
+                // Discovery and session startup have different time budgets.
+                // Native developer services can spend 30s on a single step.
+                deadline = ContinuousClock.now.advanced(by:.seconds(75))
                 connect(to:target)
                 requested = true
             }

@@ -1,3 +1,14 @@
+# Skydive iOS 自签版 · Clash Mi
+
+**v0.30.0 · Release 78**　基于 [JuanQuenga/skydive-ios 的 Build 76](https://github.com/JuanQuenga/skydive-ios/tree/10456012c84261a648005dc594c07bde4c5a5370) 修改。保留原项目署名与 Apache 2.0 许可。
+
+这个版本可以用自己的 Apple 开发团队在 Xcode 中签名。手机控制通过 Clash Mi 的本地回环连接，不编译内置 VPN 扩展。已在 macOS 26.2、Xcode 26.6 和 iOS 27.3 的真机上构建和启动。
+
+- [自签、安装与恢复开发服务](Docs/ClashMi-local.md) · [Clash Mi 最小覆写](ClashMi.yaml)
+- [构建脚本](Scripts/build-clash-mi.sh) · [改动记录](CHANGELOG.md)
+- 仓库只提供源码。个人签名、开发者证书、设备配对记录、订阅和开发镜像均由使用者在本地配置。
+- **隐私提示**　开启实时会话会把屏幕和麦克风内容发送给 OpenAI。只验证连接时请选择 Settings → Test phone control。
+
 <div align="center">
   <img src="Docs/Brand/skydive.webp" width="100%" alt="Skydive for iOS — Control your iPhone by voice">
   <br><br>
@@ -17,7 +28,7 @@
 Skydive lets you talk to your iPhone across apps. It shares the screen and microphone with OpenAI, then translates the assistant’s commands into taps, swipes, typing, and Home presses. Once you’ve installed and paired the app, you can unplug the Mac.
 
 > [!NOTE]
-> **Unofficial iOS client · v0.30.0 · Build 76**<br>
+> **Unofficial iOS client · v0.30.0 · Build 78 · Personal signing with Clash Mi**<br>
 > This independent project has no affiliation with or endorsement from OpenAI or Apple. It requires a ChatGPT account with Skydive access. The connection is experimental, and service changes can break sign-in or live sessions.
 
 ## First session
@@ -25,7 +36,7 @@ Skydive lets you talk to your iPhone across apps. It shares the screen and micro
 | | On your iPhone |
 |:--:|:--|
 | **01** | **Connect ChatGPT.** Approve sign-in on OpenAI’s page. The app saves your session in the iPhone Keychain. |
-| **02** | **Set up phone control.** Keep Wi-Fi on and your phone upright. Allow Local Network access and the local VPN. If prompted, follow the pairing instructions below. |
+| **02** | **Set up phone control.** Keep Wi-Fi on and your phone upright. Allow Local Network access and connect Clash Mi with the loopback override. If prompted, follow the pairing instructions below. |
 | **03** | **Start session.** Confirm sharing and allow the microphone. Wait for **Listening**, then say *“Open Calculator and tap seven.”* |
 | **04** | **Check the result.** Tap the Live Activity to return to Skydive. Choose **Pause** to take a break or **Stop session** to finish. |
 
@@ -38,40 +49,17 @@ Return to Skydive and tap **Done** when the screen and touch checks finish. Futu
 
 </details>
 
-<details>
-<summary><strong>Using Tailscale or another VPN?</strong></summary>
-
-Skydive’s [embedded tunnel](Docs/embedded-tunnel.md) routes phone-control traffic back to the iPhone. Activating it can disconnect another VPN, including Tailscale. Stopping voice control leaves the tunnel available for the next session.
-
-To turn it off, open **Settings → Phone control → … → Disconnect** in Skydive. Reconnect your usual VPN if needed.
-
-</details>
-
 ## Build for iPhone
 
-Use a **physical iPhone running iOS 27** with Developer Mode enabled. On the Mac, select Xcode 27, prepare the phone in Xcode, and use an Apple development team that supports the Network Extensions capability.
+This fork uses a personal development team and an external Clash Mi tunnel. See the [setup guide](Docs/ClashMi-local.md) for the tested toolchain and device preparation.
 
-Install Git, Python 3, XcodeGen, ripgrep and Rust via rustup. Ensure both `cargo` and `rustup` are on your path.
-
-```sh
-git clone https://github.com/JuanQuenga/skydive-ios.git
-cd skydive-ios
-cp Config/Local.xcconfig.example Config/Local.xcconfig
-```
-
-Set your unique bundle ID and team ID in the ignored local configuration.
-
-```xcconfig
-PROBE_BUNDLE_ID = com.example.skydive
-PROBE_TEAM = YOUR_TEAM_ID
-```
+Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig`, set a unique bundle ID and your own team ID, then run the following from the repository root.
 
 ```sh
-bash Scripts/build-macos.sh
-open CellUseDemo.xcodeproj
+bash Scripts/build-clash-mi.sh
 ```
 
-The [build script](Scripts/build-macos.sh) fetches the pinned dependencies, builds the Rust bridge, generates the Xcode project, compiles an unsigned device build, and runs the Swift package tests. Select the **CellUseDemo** scheme and your iPhone in Xcode. Choose **Product → Run** to sign and install **Skydive**.
+The Release app is written to `.build/DerivedData/Build/Products/Release-iphoneos/CellUseDemo.app`. Keep the same bundle ID and team to update an existing installation. Prepare the iOS 27 developer services separately. Connect Clash Mi with [this minimal override](ClashMi.yaml) before pairing. Skydive leaves your VPN settings alone.
 
 ## Opening apps
 

@@ -34,10 +34,6 @@ struct Frame {
     }
     var metadata = Metadata()
 }
-@MainActor final class Tunnel {
-    var calls = 0
-    func connect(displayName:String) async throws { calls += 1 }
-}
 @MainActor final class ProbeModel {
     struct Agent { var active = false }
     var agentRun:Agent?
@@ -45,9 +41,12 @@ struct Frame {
     var hasSession = false, pairing = false, connecting = false, closing = false
     var initialized = false, backgrounded = false, canStart = true, discoveryActive = false
     var phoneReady:Bool { hasSession && latestFrame?.metadata.orientation == .portrait }
-    let localConnection = Tunnel()
+    var checks = 0
+    var available = true
+    var hasExternalRoute: Bool { checks += 1; return available }
     var devices = [DeviceSummary(id:.init(rawValue:"one"))]
     var opened:String?
+    var deferFrame = false
     var fail = false
     var stops = 0
     func stop() async { stops += 1; discoveryActive = false; hasSession = false; latestFrame = nil }
@@ -55,24 +54,39 @@ struct Frame {
     func startDiscovery() { discoveryActive = true }
     func connect(to device:DeviceSummary) {
         opened = device.id.rawValue
-        if !fail { hasSession = true; latestFrame = Frame() }
+        if !fail { hasSession = true; if !deferFrame { latestFrame = Frame() } }
     }
 }
 @main struct Test {
     @MainActor static func main() async throws {
+        if ProcessInfo.processInfo.environment["TEST_SLOW_PHONE"] == "1" {
+            let slow = ProbeModel()
+            slow.deferFrame = true
+            Task { @MainActor in
+                try await Task.sleep(for:.seconds(26))
+                slow.latestFrame = Frame()
+            }
+            try await slow.restorePhone()
+            precondition(slow.readyToStream && slow.checks == 1)
+            print("Delayed first frame at 26s accepted")
+        }
+        let offline = ProbeModel()
+        offline.available = false
+        do { try await offline.restorePhone(); fatalError() } catch GlideReconnectError.tunnel {}
+        precondition(!offline.initialized && offline.opened == nil)
         let model = ProbeModel()
         try await model.restorePhone()
         precondition(model.opened == "one" && model.readyToStream)
         try await model.restorePhone()
-        precondition(model.localConnection.calls == 1)
+        precondition(model.checks == 1)
         model.latestFrame = nil
         Task { @MainActor in model.latestFrame = Frame() }
         try await model.restorePhone()
-        precondition(model.localConnection.calls == 1)
+        precondition(model.checks == 1)
         model.latestFrame?.metadata.receivedAt = .distantPast
         model.devices.insert(.init(id:.init(rawValue:"two")),at:0)
         try await model.restorePhone()
-        precondition(model.localConnection.calls == 2 && model.opened == "one")
+        precondition(model.checks == 2 && model.opened == "one")
         await model.stop()
         model.opened = nil
         model.devices.removeLast()

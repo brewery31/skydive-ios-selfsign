@@ -121,7 +121,7 @@ struct GlideHome: View {
                 guard !Task.isCancelled else { return }
                 switch error as? GlideReconnectError {
                 case .pairing, .choose: setup = true
-                case .tunnel: problem = "Skydive couldn’t start its local VPN. Check for another active VPN and try again."
+                case .tunnel: problem = "Connect Clash Mi with loopback address 10.7.0.1 and try again."
                 case .network: problem = "Check Wi-Fi and Skydive’s Local Network permission, then try again."
                 case .portrait: problem = "Hold your iPhone upright and tap Start again."
                 case .busy: problem = "Phone control is busy. Try again in a moment."
@@ -266,6 +266,9 @@ struct GlideHome: View {
         .onChange(of:account.signedIn) { _, signedIn in
             if !signedIn { inbox.presented = false; inbox.clear() }
         }
+        #if DEBUG
+        .task { await model.diagnoseMi() }
+        #endif
         .sheet(isPresented:$inbox.presented) { ReplyHistory(live:live,inbox:inbox) }
         .sheet(isPresented:$showReply) {
             NavigationStack {
@@ -414,7 +417,7 @@ private struct SkydiveSettings: View {
                         Label(screenCheck,systemImage:"iphone").font(.subheadline)
                     }
                 } footer: {
-                    Text("Tests screen capture on this iPhone using the local VPN. No ChatGPT session starts.")
+                    Text("Tests screen capture on this iPhone through Clash Mi. No ChatGPT session starts.")
                 }
                 if account.signedIn {
                     if consent {
@@ -535,6 +538,12 @@ private struct RunDetails: View {
 
                     if let perf = run.performance {
                         Section {
+                            if let n = perf.captures, n > 0, let total = perf.captureUS, let first = perf.firstChunkUS {
+                                LabeledContent("Local screenshots",value:String(n))
+                                LabeledContent("Wait for first data",value:"\(first/n/1000) ms avg")
+                                LabeledContent("Receive and unpack",value:"\((total-first)/n/1000) ms avg")
+                                LabeledContent("Capture retries",value:String(perf.captureRetries ?? 0))
+                            }
                             if let span = perf.inputSpanMs {
                                 LabeledContent("First to last input",value:String(format:"%.2f s",Double(span)/1000))
                             }

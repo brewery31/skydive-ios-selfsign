@@ -161,6 +161,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private(set) var audioReady = false
     private(set) var quietInput = false
     private weak var frameModel: ProbeModel?
+    private var captureStart: CaptureMetrics?
     private var peer: RTCPeerConnection?
     private var channel: RTCDataChannel?
     private var events: Events?
@@ -409,6 +410,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         }
         activity.end(issue:failureIssue)
         issue = nil
+        captureStart?.finish(diagnostics)
+        captureStart = nil
         diagnostics.finish(end)
         if let usageAccount { diagnostics.measureEnd(usageAccount) }
         needsUnmute = false
@@ -538,6 +541,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         screen.sender.parameters = parameters
         activity.setBackgrounded(leftApp)
         activity.start()
+        captureStart = CaptureMetrics()
         diagnostics.connected()
         connected = true
         resume(model)
@@ -602,6 +606,10 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     let stamp = f.metadata.receivedAt
                     let prior = model.previousFrameTime
                     guard !scrollInFlight, feedback.canSample(previous:prior,frame:stamp) else { continue }
+                    // An ordinary tap needs a second frame. Only right-side switch
+                    // targets can use the renderer’s first-frame shortcut.
+                    if feedback.tap, let lift = feedback.pending, prior <= lift,
+                       (feedback.target?.x ?? 0) <= 0.73 { continue }
                     let urgent = feedback.pending != nil || touching || frameTime <= max(lastAction,shareAfter)
                     guard pacing.shouldRender(stamp,urgent:urgent) else { continue }
                     let started = ProcessInfo.processInfo.systemUptime
@@ -635,7 +643,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     diagnostics.render(since:started,skipped:false,settleLimit:result.settleLimitReached)
                     let rtc = RTCVideoFrame(buffer:RTCCVPixelBuffer(pixelBuffer:pixel),rotation:._0,
                         timeStampNs:Int64(ProcessInfo.processInfo.systemUptime*1e9))
+                    let submitStart = ProcessInfo.processInfo.systemUptime
                     source.capturer(capturer,didCapture:rtc)
+                    diagnostics.submitted(since:submitStart)
                     if let lift = feedback.pending {
                         if feedback.tap { diagnostics.tapFrame(delay:Date().timeIntervalSince(lift)) }
                         else { diagnostics.navigationFrame(delay:Date().timeIntervalSince(lift)) }

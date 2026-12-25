@@ -1025,3 +1025,56 @@
  
          var firstFailure = teardownFailure
          if let handle {
+--- a/Packages/DeviceHubKit/Package.swift
++++ b/Packages/DeviceHubKit/Package.swift
+@@ -1,4 +1,4 @@
+-// swift-tools-version: 6.4
++// swift-tools-version: 6.3
+ 
+ import PackageDescription
+ 
+@@ -6,7 +6,7 @@
+     name: "DeviceHubKit",
+     defaultLocalization: "en",
+     platforms: [
+-        .iOS(.v27),
++        .iOS("26.5"),
+         .macOS(.v26)
+     ],
+     products: [
+--- a/Packages/DeviceHubKit/Package.resolved
++++ b/Packages/DeviceHubKit/Package.resolved
+@@ -1,5 +1,5 @@
+ {
+-  "originHash" : "ad76c858926f8baf13642cf49bdf3cf3e985fd4f5b6001a0baebe47fe572b35c",
++  "originHash" : "e03fee5f71bdcf808fae4b9a6e9233c1a3a958a6f167a875e89ebf0635ec52b0",
+   "pins" : [
+     {
+       "identity" : "combine-schedulers",
+@@ -128,6 +128,15 @@
+       }
+     },
+     {
++      "identity" : "webrtc",
++      "kind" : "remoteSourceControl",
++      "location" : "https://github.com/stasel/WebRTC.git",
++      "state" : {
++        "revision" : "bd2581ba9b7303ce058fc29bf8b387736991a930",
++        "version" : "159.0.0"
++      }
++    },
++    {
+       "identity" : "xctest-dynamic-overlay",
+       "kind" : "remoteSourceControl",
+       "location" : "https://github.com/pointfreeco/xctest-dynamic-overlay",
+--- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionLifecycle.swift
++++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionLifecycle.swift
+@@ -184,7 +184,7 @@
+             throws(NativeSessionFailure) -> NativeSession,
+         verifyRemotePairing:
+         @escaping @Sendable (NativeRemoteSessionRequest) async
+-            throws(NativeSessionFailure) -> Void = { _ in
++            throws(NativeSessionFailure) -> Void = { (_: NativeRemoteSessionRequest) async throws(NativeSessionFailure) -> Void in
+                 throw NativeSessionFailure(
+                     code: "invalid_state",
+                     stage: "pair_verify",

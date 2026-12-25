@@ -12,6 +12,8 @@ import Foundation
         let now = ProcessInfo.processInfo.systemUptime
         d.start(at:now,tappedAt:now-1.25)
         d.firstSound()
+        d.capture(count:2,bytes:64000,totalUS:210000,firstUS:180000,validationUS:180,retries:1)
+        d.submitted(since:now)
         d.render(since:now,skipped:true,settleLimit:true)
         d.media(audio:20,video:30,seconds:1.25,energy:0.01)
         d.input(frames:48000,forwarded:47000,signal:true,status:-50)
@@ -38,6 +40,10 @@ import Foundation
         let r = GlideDiagnostics(directory:dir).load()!
         precondition(r.phoneSetupMs == 1250 && (r.firstSoundMs ?? 0) >= 1250)
         precondition(r.performance?.audioPackets == 20 && r.performance?.videoPackets == 30 && r.performance?.signalDetected == true && r.performance?.audioSampleMs == 1250 && r.performance?.audioRestarts == 1)
+        precondition(r.performance?.captures == 2 && r.performance?.firstChunkUS == 180000)
+        precondition(r.performance?.captureUS == 210000 && r.performance?.captureRetries == 1)
+        precondition(r.performance?.captureBytes == 64000 && r.performance?.validationUS == 180)
+        precondition(r.performance?.submissionUS != nil)
         precondition(r.performance?.inputFrames == 96000 && r.performance?.deliveredFrames == 95000)
         precondition(r.performance?.microphoneSignal == true && r.performance?.inputStatus == -50)
         precondition(r.performance?.recordingOnlySignal == true && r.performance?.inputMuted == false && r.performance?.builtInInput == true)
@@ -56,6 +62,7 @@ import Foundation
         let next = d.load()!
         precondition(next.firstSoundMs == nil && next.phoneSetupMs == nil)
         precondition(next.performance?.skipped == 0)
+        precondition(next.performance?.captures == nil && next.performance?.submissionUS == nil)
         precondition(next.accepted == 0 && next.declined == 520 && next.omitted == 8 && next.actions.count == 512)
         precondition(d.history().count == 2 && d.history().last?.accepted == 1)
         for i in 1...22 {
